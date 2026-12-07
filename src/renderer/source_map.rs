@@ -5,7 +5,7 @@ use core::cmp::{max, min};
 use core::ops::Range;
 
 use crate::renderer::{LineAnnotation, LineAnnotationType, char_width, num_overlap};
-use crate::{Annotation, AnnotationKind, Patch};
+use crate::{Annotation, AnnotationKind, Patch, SourceLocation};
 
 #[derive(Debug)]
 pub(crate) struct SourceMap<'a> {
@@ -563,6 +563,30 @@ impl<'a> SourceMap<'a> {
                 highlights,
                 replaced_highlights,
             })
+        }
+    }
+
+    pub(crate) fn byte_to_source_location(
+        &'a self,
+        byte: usize,
+        path: Option<&'a str>,
+        section: Option<&'a str>,
+    ) -> SourceLocation<'a> {
+        let start_info = self
+            .lines
+            .iter()
+            .find(|info| byte >= info.start_byte && byte < info.end_byte)
+            .unwrap_or(self.lines.last().unwrap());
+
+        let line = start_info.line_index;
+        let byte_col = byte - start_info.start_byte;
+        let preceding_in_line = &start_info.line[..byte_col];
+
+        SourceLocation {
+            path,
+            section,
+            line: Some(line),
+            before_in_line: Some(preceding_in_line),
         }
     }
 }
