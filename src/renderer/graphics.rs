@@ -1,6 +1,6 @@
 // Most of this file is adapted from https://github.com/rust-lang/rust/blob/160905b6253f42967ed4aef4b98002944c7df24c/compiler/rustc_errors/src/emitter.rs
 
-use alloc::borrow::Cow;
+use alloc::borrow::{Cow, ToOwned};
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::{format, vec, vec::Vec};
@@ -21,7 +21,8 @@ use crate::renderer::source_map::{
 use crate::renderer::styled_buffer::StyledBuffer;
 use crate::snippet::Id;
 use crate::{
-    Annotation, AnnotationKind, Element, Group, Message, Origin, Patch, Report, Snippet, Title,
+    Annotation, AnnotationKind, Element, Group, Message, Origin, Patch, PathUrlFormatter, Report,
+    Snippet, Title,
 };
 
 pub(crate) const ANONYMIZED_LINE_NUM: &str = "LL";
@@ -271,6 +272,19 @@ fn render_short_message(renderer: &Renderer, groups: &[Group<'_>]) -> Result<Str
 
         if let Some(mut origin) = cause.to_origin() {
             let source_map = SourceMap::new(&cause.source, cause.line_start);
+
+            if let Some(primary_span) = cause.primary_span()
+                && let Some(path_url_formatter) = &cause.url
+            {
+                let (line, byte_col) = source_map.byte_to_line_byte_col(primary_span.start);
+                // cause.to_origin() always creates origin with path
+                let url = path_url_formatter.format_url(
+                    cause.path.as_ref().unwrap().to_string(),
+                    line,
+                    byte_col,
+                );
+                origin.url = Some(Cow::from(url));
+            }
             let (_depth, annotated_lines) =
                 source_map.annotated_lines(cause.markers.clone(), cause.fold);
 
@@ -504,6 +518,15 @@ fn render_origin(
     }
 
     let str = format_origin(origin, renderer.anonymized_origin_line_numbers);
+
+    let link = origin
+        .url
+        .as_ref()
+        .map(Hyperlink::with_url)
+        .unwrap_or_default();
+
+    let str = format!("{link}{str}{link:#}");
+
     buffer.append(buffer_msg_line_offset, &str, ElementStyle::LineAndColumn);
 }
 
@@ -596,6 +619,17 @@ fn render_snippet_annotations(
                 }
             }
         }
+
+        if let Some(primary_span) = snippet.primary_span()
+            && let Some(url_formatter) = &snippet.url
+        {
+            let (line, byte_col) = sm.byte_to_line_byte_col(primary_span.start);
+            // cause.to_origin() always creates origin with path
+            let url =
+                url_formatter.format_url(origin.path.as_ref().unwrap().to_string(), line, byte_col);
+            origin.url = Some(Cow::from(url));
+        }
+
         let buffer_msg_line_offset = buffer.num_lines();
         render_origin(
             renderer,
@@ -1507,7 +1541,8 @@ fn emit_suggestion_default(
         && let Some(mut origin) = suggestion.to_origin()
         && !matches_previous_suggestion
     {
-        let (loc, _) = sm.span_to_locations(spliced_lines.patches[0].span());
+        let span = spliced_lines.patches[0].span();
+        let (loc, _) = sm.span_to_locations(span.clone());
         // --> file.rs:line:col
         //  |
         for _ in 0..max_line_num_len {
@@ -1517,11 +1552,30 @@ fn emit_suggestion_default(
         buffer.append(row_num - 1, arrow, ElementStyle::LineNumber);
         origin.line = Some(loc.line);
         origin.char_column = Some(loc.char + 1);
-        let message = format_origin(&origin, renderer.anonymized_origin_line_numbers);
-        buffer.append(row_num - 1, &message, ElementStyle::LineAndColumn);
 
-        draw_col_separator_no_space(renderer, buffer, row_num, max_line_num_len + 1);
+        if let Some(formatter) = &suggestion.url {
+            let (line, byte_col) = sm.byte_to_line_byte_col(span.start);
+            let url =
+                formatter.format_url(origin.path.as_deref().unwrap().to_owned(), line, byte_col);
+            origin.url = Some(Cow::from(url));
+        }
+
+        let str = format_origin(&origin, renderer.anonymized_origin_line_numbers);
+
+        // cause.to_origin() always creates origin with path
+        let link = origin
+            .url
+            .as_ref()
+            .map(Hyperlink::with_url)
+            .unwrap_or_default();
+
+        let str = format!("{link}{str}{link:#}");
+
+        buffer.append(row_num - 1, &str, ElementStyle::LineAndColumn);
+
         row_num += 1;
+
+        draw_col_separator_no_space(renderer, buffer, row_num - 1, max_line_num_len + 1);
     } else if matches_previous_suggestion {
         buffer.puts(
             row_num - 1,
@@ -2669,6 +2723,12 @@ pub(crate) enum TitleStyle {
 
 pub(crate) struct Hyperlink<D: fmt::Display> {
     url: Option<D>,
+}
+
+impl<D: fmt::Display> From<Option<D>> for Hyperlink<D> {
+    fn from(url: Option<D>) -> Self {
+        Self { url }
+    }
 }
 
 impl<D: fmt::Display> Hyperlink<D> {
