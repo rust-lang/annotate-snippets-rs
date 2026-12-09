@@ -89,7 +89,7 @@
 //! - `simd` - Speeds up folding
 //!
 //! - `testing-colors` - This feature is deprecated and no longer has any
-//! effect, as [Renderer::styled] was changed to use the same colors for all OS.
+//! effect, as [`Renderer::styled`] was changed to use the same colors for all OS.
 
 #![cfg_attr(all(not(feature = "std"), not(test)), no_std)]
 #![cfg_attr(docsrs, feature(doc_cfg))]

@@ -765,7 +765,7 @@ impl<'a> TrimmedPatch<'a> {
 
         let replaces_meaningful_content = source
             .get(span.clone())
-            .map_or_else(|| !span.is_empty(), |snippet| !snippet.trim().is_empty());
+            .map_or(!span.is_empty(), |snippet| !snippet.trim().is_empty());
         let kind = if !replacement.is_empty() && !replaces_meaningful_content {
             Some(PatchKind::Insertion)
         } else if replacement.trim().is_empty() && replaces_meaningful_content {
