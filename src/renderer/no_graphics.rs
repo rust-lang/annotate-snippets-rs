@@ -2,14 +2,14 @@ use alloc::borrow::{Cow, ToOwned};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cmp::Reverse;
-use core::fmt::{self, Write};
+use core::fmt::{self, Display, Write};
 
 use super::graphics::{Hyperlink, MessageOrTitle, TitleStyle, str_width};
 use super::preprocess::{Preprocessed, PreprocessedElement, PreprocessedGroup};
 use super::{ElementStyle, Stylesheet, normalize_whitespace};
 use crate::renderer::graphics::ANONYMIZED_LINE_NUM;
 use crate::renderer::source_map::PatchKind;
-use crate::{AnnotationKind, Id, Renderer, Report};
+use crate::{AnnotationKind, Id, Renderer, Report, SourceLocation, UrlProvider};
 
 /// Render all errors from a `Report` as text only.
 ///
@@ -95,12 +95,21 @@ pub(crate) fn render_no_graphics(
                         // We have a diagnostic with no span labels, but we should show *some*
                         // position. We use the snippet start to provide that minimal context.
                         write!(output, " ")?;
+
                         render_path(
                             &mut output,
                             snippet.path.as_deref(),
                             snippet.section.as_deref(),
                             Some(snippet.line_start),
                             None,
+                            Hyperlink::from(snippet.url.as_ref().map(|f| {
+                                f.format_url(SourceLocation {
+                                    path: snippet.path.as_deref(),
+                                    section: snippet.section.as_deref(),
+                                    line: Some(snippet.line_start),
+                                    before_in_line: None,
+                                })
+                            })),
                             renderer.anonymized_origin_line_numbers,
                         )?;
                     } else {
@@ -135,6 +144,13 @@ pub(crate) fn render_no_graphics(
                                     snippet.section.as_deref(),
                                     Some(lo.line),
                                     Some(lo.char + 1),
+                                    Hyperlink::from(snippet.url.as_ref().map(|f| {
+                                        f.format_url(sm.byte_to_source_location(
+                                            lo.byte,
+                                            Some(path),
+                                            snippet.section.as_deref(),
+                                        ))
+                                    })),
                                     renderer.anonymized_origin_line_numbers,
                                 )?;
                                 if lo.line != hi.line {
@@ -159,6 +175,13 @@ pub(crate) fn render_no_graphics(
                                     snippet.section.as_deref(),
                                     Some(lo.line),
                                     col,
+                                    Hyperlink::from(snippet.url.as_ref().map(|f| {
+                                        f.format_url(sm.byte_to_source_location(
+                                            lo.byte,
+                                            None,
+                                            snippet.section.as_deref(),
+                                        ))
+                                    })),
                                     renderer.anonymized_origin_line_numbers,
                                 )?;
                                 if lo.line != hi.line {
@@ -256,6 +279,13 @@ pub(crate) fn render_no_graphics(
                                 suggestion.section.as_deref(),
                                 Some(lo.line),
                                 Some(lo.char + 1),
+                                Hyperlink::from(suggestion.url.as_ref().map(|f| {
+                                    f.format_url(sm.byte_to_source_location(
+                                        lo.byte,
+                                        None,
+                                        suggestion.section.as_deref(),
+                                    ))
+                                })),
                                 renderer.anonymized_origin_line_numbers,
                             )?;
                             if lo.line != hi.line {
@@ -289,6 +319,13 @@ pub(crate) fn render_no_graphics(
                                 suggestion.section.as_deref(),
                                 Some(lo.line),
                                 col,
+                                Hyperlink::from(suggestion.url.as_ref().map(|f| {
+                                    f.format_url(sm.byte_to_source_location(
+                                        lo.byte,
+                                        path,
+                                        suggestion.section.as_deref(),
+                                    ))
+                                })),
                                 renderer.anonymized_origin_line_numbers,
                             )?;
                         }
@@ -325,6 +362,7 @@ pub(crate) fn render_no_graphics(
                         origin.section.as_deref(),
                         origin.line,
                         origin.char_column,
+                        Hyperlink::from(origin.url.as_deref()),
                         renderer.anonymized_origin_line_numbers,
                     )?;
                 }
@@ -445,12 +483,13 @@ fn render_title(
 /// When the `path` is available, we print `at PATH:LL:CC`, which is detected by terminals and
 /// editors as a path to a specific place in a file. A section is included between the path and
 /// line number, or described separately when there is no path.
-fn render_path(
+fn render_path<D: Display>(
     output: &mut String,
     path: Option<&str>,
     section: Option<&str>,
     line: Option<usize>,
     col: Option<usize>,
+    link: Hyperlink<D>,
     anonymized_origin_line_numbers: bool,
 ) -> Result<(), fmt::Error> {
     let line = line.map(|l| {
@@ -463,7 +502,7 @@ fn render_path(
 
     if let Some(path) = path {
         // `at $DIR/file.txt`
-        write!(output, "at {path}")?;
+        write!(output, "at {link}{path}")?;
         if let Some(section) = section {
             write!(output, ":{section}")?;
         }
@@ -475,7 +514,9 @@ fn render_path(
                 write!(output, ":{col}")?;
             }
         }
+        write!(output, "{link:#}")?;
     } else if let Some(line) = line {
+        write!(output, "{link}")?;
         // We are not printing the path, so instead we show
         // ` on line LL`
         if let Some(section) = section {
@@ -486,6 +527,7 @@ fn render_path(
             // ` on line LL, column CC`.
             write!(output, ", column {col}")?;
         }
+        write!(output, "{link:#}")?;
     }
     Ok(())
 }

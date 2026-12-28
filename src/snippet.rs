@@ -1,9 +1,14 @@
 //! Structures used as an input for the library.
 
-use alloc::borrow::Cow;
-use alloc::string::String;
+use alloc::borrow::{Cow, ToOwned};
+use alloc::boxed::Box;
+use alloc::string::{String, ToString};
 use alloc::{vec, vec::Vec};
+use core::borrow::Borrow;
+use core::fmt::{self, Debug, Display, Formatter};
 use core::ops::Range;
+use core::panic::RefUnwindSafe;
+use core::panic::UnwindSafe;
 
 use crate::Level;
 
@@ -244,6 +249,7 @@ pub struct Snippet<'a, T> {
     pub(crate) line_start: usize,
     pub(crate) source: Cow<'a, str>,
     pub(crate) markers: Vec<T>,
+    pub(crate) url: Option<UrlProviderWrapper>,
     pub(crate) line_numbering: bool,
     pub(crate) fold: bool,
 }
@@ -265,6 +271,7 @@ impl<'a, T: Clone> Snippet<'a, T> {
             line_start: 1,
             source: source.into(),
             markers: vec![],
+            url: None,
             line_numbering: true,
             fold: true,
         }
@@ -299,6 +306,77 @@ impl<'a, T: Clone> Snippet<'a, T> {
         self
     }
 
+    /// The URL to the [`source`][Self::source].
+    ///
+    /// Make sure to follow [the OSC 8 reference document][OSC-8], and in
+    /// particular the [`file://` URIs and the hostname][OSC-8-file-URIs] when
+    /// generating a `file://` URL.
+    ///
+    /// This function accepts two different kinds of arguments:
+    ///
+    /// - Some kind of string (`&str`, `String` or `Cow<str>`), used as is as a
+    ///   URL.
+    /// - An `impl Fn(SourceLocation) -> String` that returns a URL from the path, line
+    ///   and column determined by `annotate_snippets`.
+    ///
+    /// The following two snippets render the same:
+    ///
+    /// ```
+    /// # use annotate_snippets::{AnnotationKind, Group, Level, Renderer, Snippet, SourceLocation};
+    /// #
+    /// # const HOSTNAME: &str = "sample_hostname";
+    /// const SOURCE: &str = "hello; world!";
+    ///
+    /// let string_snippet = Snippet::source(SOURCE)
+    ///     .path("file.txt")
+    ///     .url(format!("file://{HOSTNAME}/path/to/file.txt:1"))
+    ///     .annotation(AnnotationKind::Primary.span(5..5).label("expected `,`"));
+    ///
+    /// let formatter_snippet = Snippet::source(SOURCE)
+    ///     .path("file.txt")
+    ///     .url(|loc: SourceLocation<'_>| format!("file://{HOSTNAME}/path/to/file.txt:{}", loc.line.unwrap()))
+    ///     .annotation(AnnotationKind::Primary.span(5..5).label("expected `,`"));
+    /// #
+    /// # let string_report = [
+    /// #     Group::with_level(Level::ERROR)
+    /// #         .element(string_snippet)
+    /// # ];
+    /// # let formatter_report = [
+    /// #     Group::with_level(Level::ERROR)
+    /// #         .element(formatter_snippet)
+    /// # ];
+    /// # let renderer = Renderer::plain();
+    /// # let string_render = renderer.render(&string_report);
+    /// # let formatter_render = renderer.render(&formatter_report);
+    /// # assert_eq!(string_render, formatter_render);
+    /// ```
+    ///
+    /// One can design reusable formatters using the following pattern:
+    ///
+    /// ```
+    /// # use annotate_snippets::{AnnotationKind, Group, Level, Renderer, Snippet, SourceLocation};
+    /// #
+    /// # const HOSTNAME: &str = "sample_hostname";
+    /// # const SOURCE: &str = "";
+    /// #
+    /// let url_provider = |scheme| {
+    ///     move |loc: SourceLocation<'_>| format!("{scheme}://{HOSTNAME}/{0}:{1}", loc.path.unwrap(), loc.line.unwrap())
+    /// };
+    ///
+    /// let snippet = Snippet::source(SOURCE)
+    ///     .path("foo.txt")
+    ///     .url(url_provider("path"));
+    /// #
+    /// # let snippet: Snippet<()> = snippet;
+    /// ```
+    ///
+    /// [OSC-8]: https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda
+    /// [OSC-8-file-URIs]: https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda#file-uris-and-the-hostname
+    pub fn url(mut self, url: impl Into<OptionUrlProvider>) -> Self {
+        self.url = url.into().0.map(UrlProviderWrapper);
+        self
+    }
+
     /// A named section that [`Origin::line`] is relative to within a container format
     ///
     /// e.g. Jupyter cells can be `"cell 1"`
@@ -326,6 +404,7 @@ impl<'a, T: Clone> Snippet<'a, T> {
             section: self.section.clone(),
             line: None,
             char_column: None,
+            url: None,
         })
     }
 }
@@ -341,6 +420,12 @@ impl<'a> Snippet<'a, Annotation<'a>> {
     pub fn annotations(mut self, annotation: impl IntoIterator<Item = Annotation<'a>>) -> Self {
         self.markers.extend(annotation);
         self
+    }
+
+    pub(crate) fn primary_span(&self) -> Option<Range<usize>> {
+        self.markers
+            .iter()
+            .find_map(|marker| marker.kind.is_primary().then(|| marker.span.clone()))
     }
 }
 
@@ -512,6 +597,7 @@ pub struct Origin<'a> {
     pub(crate) section: Option<Cow<'a, str>>,
     pub(crate) line: Option<usize>,
     pub(crate) char_column: Option<usize>,
+    pub(crate) url: Option<Cow<'a, str>>,
 }
 
 impl<'a> Origin<'a> {
@@ -528,6 +614,7 @@ impl<'a> Origin<'a> {
             section: None,
             line: None,
             char_column: None,
+            url: None,
         }
     }
 
@@ -554,6 +641,19 @@ impl<'a> Origin<'a> {
     /// </div>
     pub fn char_column(mut self, char_column: usize) -> Self {
         self.char_column = Some(char_column);
+        self
+    }
+
+    /// The URL to the origin.
+    ///
+    /// Make sure to follow [the OSC 8 reference document][OSC-8], and in
+    /// particular the [`file://` URIs and the hostname][OSC-8-file-URIs] when
+    /// generating a `file://` URL.
+    ///
+    /// [OSC-8]: https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda
+    /// [OSC-8-file-URIs]: https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda#file-uris-and-the-hostname
+    pub fn path_url(mut self, url: impl Into<Cow<'a, str>>) -> Self {
+        self.url = Some(url.into());
         self
     }
 }
@@ -599,5 +699,265 @@ impl<'a> From<String> for OptionCow<'a> {
 impl<'a> From<&'a String> for OptionCow<'a> {
     fn from(value: &'a String) -> Self {
         Self(Some(Cow::Borrowed(value.as_str())))
+    }
+}
+
+/// A location in the source used for URL creation.
+///
+/// Because different editors index column numbers in various ways (e.g. UTF-8 code unit, UTF-16 code unit, graphmeme cluster),
+/// only a `&str` is provided to the caller with the characters in the line before the location, this to allow the caller to calculate the index themselves.
+///
+/// For example, if we have the following string, in a file with the path `example.txt`:
+/// ```
+/// # use annotate_snippets::{SourceLocation, Group, Level, Renderer, Snippet, AnnotationKind};
+/// const SOURCE: &str = "the quick brown 🦊 jumps over the lazy 🐶";
+/// //                                       ^^^^^^^^^^^^^^^^^^^
+///
+/// let loc = SourceLocation {
+///     path: Some(&"example.txt"),
+///     section: None,
+///     line: Some(1),
+///     before_in_line: Some(&"the quick brown 🦊 ")
+/// };
+///
+/// # let report = [Group::with_level(Level::ERROR).element(
+/// #     Snippet::source(SOURCE)
+/// #         .path("example.txt")
+/// #         .url(move |actual_loc: SourceLocation<'_>| {assert_eq!(actual_loc, loc); "".into()})
+/// #         .annotation(AnnotationKind::Primary.span(21..40).label("expected `,`")),
+/// # )];
+/// #
+/// # Renderer::plain().render(&report);
+/// ```
+///
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SourceLocation<'a> {
+    pub path: Option<&'a str>,
+    pub section: Option<&'a str>,
+    pub line: Option<usize>,
+    pub before_in_line: Option<&'a str>,
+}
+
+// Wrapper over `Box<dyn UrlProvider>` that implements both `Clone` and `Debug`.
+pub(crate) struct UrlProviderWrapper(pub(crate) Box<dyn UrlProvider>);
+
+impl Debug for UrlProviderWrapper {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        debug_path_url_formatter(&self.0).fmt(f)
+    }
+}
+
+impl Clone for UrlProviderWrapper {
+    fn clone(&self) -> Self {
+        Self(self.0.dyn_clone())
+    }
+}
+
+pub struct OptionUrlProvider(pub(crate) Option<Box<dyn UrlProvider>>);
+
+impl Debug for OptionUrlProvider {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        self.0.as_ref().map(debug_path_url_formatter).fmt(f)
+    }
+}
+impl Clone for OptionUrlProvider {
+    fn clone(&self) -> Self {
+        Self(self.0.as_ref().map(|f| f.dyn_clone()))
+    }
+}
+
+// Workaround edge cases in `clippy::needless_lifetime::needless_lifetimes`.
+// https://github.com/rust-lang/rust-clippy/issues/10495
+// https://github.com/rust-lang/rust-clippy/issues/12908
+#[allow(
+    clippy::needless_lifetimes,
+    reason = "Workaround edge cases in `clippy::needless_lifetime::needless_lifetimes`"
+)]
+// FIXME: when MSRV is bumped to >= 1.93.0, replace this with `std::fmt::from_fn`.
+fn debug_path_url_formatter<'a>(formatter: &'a impl Borrow<dyn UrlProvider + 'a>) -> impl Debug {
+    struct D<'a>(&'a dyn UrlProvider);
+
+    impl<'a> Debug for D<'a> {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            match self.0.debug_literal() {
+                Some(str) => Debug::fmt(str, f),
+                None => Display::fmt("dyn UrlProvider", f),
+            }
+        }
+    }
+
+    D(formatter.borrow())
+}
+
+impl OptionUrlProvider {
+    fn some(value: impl UrlProvider + 'static) -> Self {
+        Self(Some(Box::new(value)))
+    }
+
+    fn none() -> Self {
+        Self(None)
+    }
+}
+
+pub trait UrlProvider: Send + Sync + UnwindSafe + RefUnwindSafe {
+    fn format_url<'a>(&self, location: SourceLocation<'a>) -> String;
+
+    #[doc(hidden)]
+    fn dyn_clone<'a>(&self) -> Box<dyn UrlProvider + 'a>
+    where
+        Self: 'a;
+
+    // Allows to provide a consistent `Debug` implementation for `String`,
+    // `&str` and `Cow<str>`. Not exposed to the user.
+    #[doc(hidden)]
+    fn debug_literal(&self) -> Option<&str> {
+        None
+    }
+}
+
+impl UrlProvider for UrlProviderWrapper {
+    fn format_url<'a>(&self, location: SourceLocation<'a>) -> String {
+        self.0.format_url(location)
+    }
+
+    #[doc(hidden)]
+    fn debug_literal(&self) -> Option<&str> {
+        self.0.debug_literal()
+    }
+
+    #[doc(hidden)]
+    fn dyn_clone<'b>(&self) -> Box<dyn UrlProvider + 'b>
+    where
+        Self: 'b,
+    {
+        Box::new(self.clone())
+    }
+}
+
+impl<'a> From<&'a str> for OptionUrlProvider {
+    fn from(value: &'a str) -> Self {
+        Self::some(value.to_owned())
+    }
+}
+
+impl From<String> for OptionUrlProvider {
+    fn from(value: String) -> Self {
+        Self::some(value)
+    }
+}
+
+impl<'a> From<Cow<'a, str>> for OptionUrlProvider {
+    fn from(value: Cow<'a, str>) -> Self {
+        Self::some(value.to_string())
+    }
+}
+
+impl<T> From<T> for OptionUrlProvider
+where
+    T: Clone
+        + for<'a> Fn(SourceLocation<'a>) -> String
+        + 'static
+        + RefUnwindSafe
+        + UnwindSafe
+        + Sync
+        + Send,
+{
+    fn from(value: T) -> Self {
+        Self::some(value)
+    }
+}
+
+impl<T> From<Option<T>> for OptionUrlProvider
+where
+    T: Clone
+        + for<'a> Fn(SourceLocation<'a>) -> String
+        + 'static
+        + RefUnwindSafe
+        + UnwindSafe
+        + Sync
+        + Send,
+{
+    fn from(value: Option<T>) -> Self {
+        match value {
+            Some(value) => Self::some(value),
+            None => Self::none(),
+        }
+    }
+}
+
+impl UrlProvider for &str {
+    fn format_url<'a>(&self, _location: SourceLocation<'a>) -> String {
+        self.to_string()
+    }
+
+    #[doc(hidden)]
+    fn debug_literal(&self) -> Option<&str> {
+        Some(self)
+    }
+
+    #[doc(hidden)]
+    fn dyn_clone<'a>(&self) -> Box<dyn UrlProvider + 'a>
+    where
+        Self: 'a,
+    {
+        Box::new(*self)
+    }
+}
+
+impl UrlProvider for String {
+    fn format_url<'a>(&self, _location: SourceLocation<'a>) -> String {
+        self.clone()
+    }
+
+    #[doc(hidden)]
+    fn debug_literal(&self) -> Option<&str> {
+        Some(self)
+    }
+
+    fn dyn_clone<'a>(&self) -> Box<dyn UrlProvider + 'a>
+    where
+        Self: 'a,
+    {
+        Box::new(self.clone())
+    }
+}
+
+impl<'a> UrlProvider for Cow<'a, str> {
+    fn format_url<'b>(&self, _location: SourceLocation<'b>) -> String {
+        self.to_string()
+    }
+
+    #[doc(hidden)]
+    fn debug_literal(&self) -> Option<&str> {
+        Some(self)
+    }
+
+    fn dyn_clone<'b>(&self) -> Box<dyn UrlProvider + 'b>
+    where
+        Self: 'b,
+    {
+        Box::new(self.clone())
+    }
+}
+
+impl<T> UrlProvider for T
+where
+    T: Clone
+        + for<'a> Fn(SourceLocation<'a>) -> String
+        + 'static
+        + RefUnwindSafe
+        + UnwindSafe
+        + Sync
+        + Send,
+{
+    fn format_url(&self, location: SourceLocation<'_>) -> String {
+        self(location)
+    }
+
+    fn dyn_clone<'b>(&self) -> Box<dyn UrlProvider + 'b>
+    where
+        Self: 'b,
+    {
+        Box::new(self.clone())
     }
 }
