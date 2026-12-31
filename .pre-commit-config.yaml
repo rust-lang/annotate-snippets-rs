@@ -18,6 +18,6 @@ repos:
     hooks:
     - id: committed
   - repo: https://github.com/zizmorcore/zizmor-pre-commit
-    rev: v1.28.0
+    rev: 067260dc5fe6ea86b7551bfd6f8b3ba4e6c93129 # frozen: v1.28.0
     hooks:
     - id: zizmor
