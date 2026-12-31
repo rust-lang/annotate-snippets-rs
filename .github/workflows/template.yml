@@ -22,7 +22,6 @@ concurrency:
 jobs:
   update:
     permissions:
-      security-events: write
       pull-requests: write # to create PR
       contents: write # to push the branch
     runs-on: ubuntu-latest
