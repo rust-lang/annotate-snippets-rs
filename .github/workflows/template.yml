@@ -40,7 +40,7 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
     - name: Fetch template
-      run: "git remote add template ${{ env.TEMPLATE_URL }} && git fetch template ${TEMPLATE_BRANCH}"
+      run: "git remote add template ${TEMPLATE_URL} && git fetch template ${TEMPLATE_BRANCH}"
     - name: Merge template
       run: "git checkout -b template-update && git merge template/${TEMPLATE_BRANCH} -m 'chore: Update from template'"
     - name: Clear any existing branch
