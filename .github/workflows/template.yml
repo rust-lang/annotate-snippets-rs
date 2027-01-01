@@ -22,8 +22,7 @@ concurrency:
 jobs:
   update:
     permissions:
-      security-events: write # to create PR
-      pull-requests: write
+      pull-requests: write # to create PR
       contents: write # to push the branch
     runs-on: ubuntu-latest
     steps:
@@ -31,15 +30,18 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
-        persist-credentials: true # to push the branch and create PR
+        persist-credentials: false
     - name: Configure git
       run: |
         git config --global user.name '${GITHUB_ACTOR}'
         git config --global user.email '<>'
+        gh auth setup-git
+      env:
+        GH_TOKEN: ${{ github.token }}
     - name: Fetch template
-      run: "git remote add template ${{ env.TEMPLATE_URL }} && git fetch template ${{ env.TEMPLATE_BRANCH }}"
+      run: "git remote add template ${TEMPLATE_URL} && git fetch template ${TEMPLATE_BRANCH}"
     - name: Merge template
-      run: "git checkout -b template-update && git merge template/${{ env.TEMPLATE_BRANCH }} -m 'chore: Update from template'"
+      run: "git checkout -b template-update && git merge template/${TEMPLATE_BRANCH} -m 'chore: Update from template'"
     - name: Clear any existing branch
       run: "git push origin --delete template-update"
       continue-on-error: true

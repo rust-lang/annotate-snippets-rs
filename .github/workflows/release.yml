@@ -4,14 +4,15 @@ on:
   push:
     tags: ["*"]
 
+permissions: {}
+
 jobs:
   publish:
     name: Publish to crates.io
     runs-on: ubuntu-latest
     environment: publish
     permissions:
-      # Required for OIDC token exchange
-      id-token: write
+      id-token: write # Required for OIDC token exchange
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -43,13 +43,15 @@ jobs:
     env:
       # Reduce amount of data cached
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      MATRIX_RUST: ${{ matrix.rust }}
     steps:
     - name: Checkout repository
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
     - name: Install Rust
-      run: rustup update --no-self-update ${{ matrix.rust }} && rustup default ${{ matrix.rust }}
+      run: rustup update --no-self-update ${MATRIX_RUST} && rustup default ${MATRIX_RUST}
+      shell: bash
     - name: Initialize cache
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
     - name: Install cargo-hack
@@ -203,7 +205,7 @@ jobs:
     name: Coverage
     runs-on: ubuntu-latest
     permissions:
-      code-quality: write
+      code-quality: write # Required by `actions/upload-code-coverage`.
     steps:
     - name: Checkout repository
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
